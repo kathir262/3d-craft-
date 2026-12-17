@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>Feather</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#222222" />
+  <link rel="icon" href="/assets/images/app-icon/favicon.ico">
+  <link rel="apple-touch-icon" size="512x512" href="/assets/images/app-icon/favicon-512x512.png">
+<script defer src="/chunks/three/index.9ef688e97dc7070d0f2d704708817ac6.js?83398a44aa21721e3b39"></script><script defer src="/chunks/react/index.3b17246118032105e9d5dd918a076034.js?83398a44aa21721e3b39"></script><script defer src="/chunks/storage/index.7b6e8a375fa628a10f87e407a046e68b.js?83398a44aa21721e3b39"></script><script defer src="/chunks/styled-components/index.1bd331e231813fd0fe3374befa58fa5f.js?83398a44aa21721e3b39"></script><script defer src="/note/index.06462505d18f794acb5e90e3bd0b9ae4.js?83398a44aa21721e3b39"></script><link href="/assets/note.30809bf7a94831c0128a.css?83398a44aa21721e3b39" rel="stylesheet"></head>
+
+<body>
+  <div id="vapp" class="vapp"></div>
+  <script>
+    // TODO: make browser's back button work properly
+    // fix ios touch-related issues
+    document.body.addEventListener('touchstart', e => {
+      if (e.touches.length > 1) e.preventDefault();
+    });
+    document.body.addEventListener('touchend', e => { });
+
+    // disable context menu (right click, long touch)
+    window.addEventListener('contextmenu', e => {
+      e.preventDefault();
+    }, true);
+  </script>
+</body>
+</html>

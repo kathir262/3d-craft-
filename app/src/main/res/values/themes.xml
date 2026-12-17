@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Feather" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/feather_dark</item>
+        <item name="colorPrimaryDark">@color/feather_dark</item>
+        <item name="android:windowBackground">@color/feather_bg</item>
+        <item name="android:statusBarColor">@color/feather_dark</item>
+        <item name="android:navigationBarColor">@color/feather_dark</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

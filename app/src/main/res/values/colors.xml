@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="feather_dark">#FF222222</color>
+    <color name="feather_bg">#FF1A1A1A</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
