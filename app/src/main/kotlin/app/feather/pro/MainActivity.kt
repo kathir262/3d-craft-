@@ -64,6 +64,21 @@ class MainActivity : AppCompatActivity() {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
+                    val url = request.url
+                    if (url.host == ASSET_HOST) {
+                        val path = url.path ?: "/"
+                        // Directory-style paths like /note, /home, /index → serve index.html
+                        if (!path.contains('.') || path.endsWith(".feather")) {
+                            val cleanPath = path.trimStart('/')
+                            val segment = cleanPath.split("?")[0].split("/")[0]
+                            if (segment in ENTRY_PAGES) {
+                                val newUri = url.buildUpon()
+                                    .path("/$segment/index.html")
+                                    .build()
+                                return assetLoader.shouldInterceptRequest(newUri)
+                            }
+                        }
+                    }
                     return assetLoader.shouldInterceptRequest(request.url)
                 }
 
@@ -77,7 +92,21 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest
                 ): Boolean {
                     val url = request.url
-                    if (url.host == ASSET_HOST) return false
+                    if (url.host == ASSET_HOST) {
+                        val path = url.path ?: "/"
+                        // Rewrite directory paths to index.html before loading
+                        if (!path.contains('.') || path.endsWith(".feather")) {
+                            val segment = path.trimStart('/').split("/")[0]
+                            if (segment in ENTRY_PAGES) {
+                                val query = url.query
+                                val newUrl = "https://$ASSET_HOST/$segment/index.html" +
+                                    if (query != null) "?$query" else ""
+                                view.loadUrl(newUrl)
+                                return true
+                            }
+                        }
+                        return false
+                    }
                     if (url.scheme == "feather") return false
                     startActivity(Intent(Intent.ACTION_VIEW, url))
                     return true
@@ -142,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ASSET_HOST = "appassets.androidplatform.net"
+        private val ENTRY_PAGES = setOf("note", "home", "index")
         private const val BRIDGE_SCRIPT = """
             (function() {
                 if (window.__featherBridgeReady) return;
