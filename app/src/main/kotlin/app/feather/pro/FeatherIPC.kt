@@ -22,32 +22,45 @@ class FeatherIPC(private val activity: MainActivity) {
         private const val TAG = "FeatherIPC"
     }
 
+    // The page's IPC.post() returns this call's reply (iOS uses WKScriptMessageHandlerWithReply),
+    // so every message gets exactly one reply, keyed by the `_id` the JS shim attaches.
     @JavascriptInterface
     fun postMessage(message: String) {
+        var id: String? = null
         try {
             val json = JSONObject(message)
+            id = json.optString("_id", "").ifEmpty { null }
             val cmd = json.optString("cmd", "")
-            Log.d(TAG, "IPC cmd: $cmd")
+            if (cmd != "logevent") Log.d(TAG, "IPC cmd: $cmd")
 
-            when (cmd) {
-                "logevent" -> handleLogEvent(json)
-                "navigate" -> handleNavigate(json)
-                "share" -> handleShare(json)
-                "saveimage" -> handleSaveImage(json)
-                "haptic" -> handleHaptic(json)
-                "openurl" -> handleOpenUrl(json)
-                "toast" -> handleToast(json)
-                "token" -> handleToken(json)
-                "update.latest" -> handleUpdateCheck()
-                "note" -> handleNote(json)
-                "open.gallery" -> handleOpenUrl(JSONObject().put("url", json.optString("origin", "https://gallery.feather.art")))
-                "system_ui" -> sendCallback("system_ui", true, null)
-                "loaded" -> sendCallback("loaded", true, null)
-                else -> Log.d(TAG, "Unhandled cmd: $cmd — $message")
+            val result: Any? = when (cmd) {
+                "logevent" -> { handleLogEvent(json); null }
+                "navigate" -> { handleNavigate(json); null }
+                "share" -> { handleShare(json); null }
+                "saveimage" -> { handleSaveImage(json); null }
+                "haptic" -> { handleHaptic(json); null }
+                "openurl" -> { handleOpenUrl(json); null }
+                "toast" -> { handleToast(json); null }
+                "token" -> { handleToken(json); null }
+                "update.latest" -> { handleUpdateCheck(); JSONObject.NULL }
+                "note" -> { handleNote(json); null }
+                "fs.write" -> handleFsWrite(json)
+                "fs.export", "fs.import" -> throw IllegalStateException("Import/export is not available on Android yet")
+                "open.gallery" -> { handleOpenUrl(JSONObject().put("url", json.optString("origin", "https://gallery.feather.art"))); null }
+                "system_ui" -> { sendCallback("system_ui", true, null); null }
+                "loaded" -> { sendCallback("loaded", true, null); null }
+                else -> { Log.d(TAG, "Unhandled cmd: $cmd"); null }
             }
+            reply(id, true, result ?: JSONObject())
         } catch (e: Exception) {
             Log.e(TAG, "IPC error: ${e.message}", e)
+            reply(id, false, JSONObject().put("error", e.message ?: "error"))
         }
+    }
+
+    private fun reply(id: String?, ok: Boolean, data: Any) {
+        if (id == null) return
+        activity.evaluateJs("window.__featherReply && window.__featherReply(${JSONObject.quote(id)}, $ok, $data);")
     }
 
     private fun handleLogEvent(json: JSONObject) {
@@ -55,19 +68,21 @@ class FeatherIPC(private val activity: MainActivity) {
         Log.d(TAG, "Event: $name")
     }
 
-    private fun handleNote(json: JSONObject) {
-        val fun_ = json.optString("fun", "")
+    private fun handleFsWrite(json: JSONObject): JSONObject {
         val path = json.optString("path", "")
-        when (fun_) {
-            "open" -> activity.runOnUiThread {
-                activity.loadNote(if (path == "/" || path.isEmpty()) null else path)
-            }
-            "create" -> activity.runOnUiThread {
-                activity.loadNote(null)
-            }
-            else -> activity.runOnUiThread {
-                activity.loadNote(if (path == "/" || path.isEmpty()) null else path)
-            }
+        val file = json.optString("file", "")
+        if (path.isEmpty() || file.isEmpty()) throw IllegalArgumentException("Missing path or file")
+        val saved = activity.fs.write(path, Base64.decode(file, Base64.DEFAULT))
+        Log.d(TAG, "fs.write $saved")
+        return JSONObject().put("path", saved)
+    }
+
+    private fun handleNote(json: JSONObject) {
+        val path = json.optString("path", "")
+        when (json.optString("fun", "")) {
+            "close" -> activity.loadHome()
+            "loading", "box" -> {}
+            else -> activity.loadNote(if (path == "/" || path.isEmpty()) null else path)
         }
     }
 

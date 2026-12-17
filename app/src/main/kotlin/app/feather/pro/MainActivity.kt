@@ -12,11 +12,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var assetLoader: WebViewAssetLoader
+    val fs: FeatherFs by lazy { FeatherFs(File(filesDir, "feather")) }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +69,9 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest
                 ): WebResourceResponse? {
                     val url = request.url
+                    if (url.host == ASSET_HOST && (url.path ?: "").startsWith("/fs/")) {
+                        return serveFs(url)
+                    }
                     if (url.host == ASSET_HOST) {
                         val path = url.path ?: "/"
                         // Directory-style paths like /note, /home, /index → serve index.html
@@ -92,21 +99,7 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest
                 ): Boolean {
                     val url = request.url
-                    if (url.host == ASSET_HOST) {
-                        val path = url.path ?: "/"
-                        // Rewrite directory paths to index.html before loading
-                        if (!path.contains('.') || path.endsWith(".feather")) {
-                            val segment = path.trimStart('/').split("/")[0]
-                            if (segment in ENTRY_PAGES) {
-                                val query = url.query
-                                val newUrl = "https://$ASSET_HOST/$segment/index.html" +
-                                    if (query != null) "?$query" else ""
-                                view.loadUrl(newUrl)
-                                return true
-                            }
-                        }
-                        return false
-                    }
+                    if (url.host == ASSET_HOST) return false
                     if (url.scheme == "feather") return false
                     startActivity(Intent(Intent.ACTION_VIEW, url))
                     return true
@@ -128,7 +121,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun loadHome() {
-        runOnUiThread { webView.loadUrl("https://$ASSET_HOST/home/index.html") }
+        runOnUiThread { webView.loadUrl("https://$ASSET_HOST/home/recents") }
     }
 
     fun loadNote(path: String? = null) {
@@ -137,7 +130,49 @@ class MainActivity : AppCompatActivity() {
         } else {
             "https://$ASSET_HOST/note/index.html"
         }
-        webView.loadUrl(url)
+        runOnUiThread { webView.loadUrl(url) }
+    }
+
+    private fun serveFs(url: Uri): WebResourceResponse {
+        fun q(k: String) = url.getQueryParameter(k) ?: ""
+        fun json(o: JSONObject) = fsResponse(200, "application/json", o.toString().toByteArray())
+        return try {
+            when (url.path?.removePrefix("/fs/")) {
+                "ls" -> json(fs.ls(q("path"), q("all") == "true", q("simple") == "true"))
+                "head" -> json(fs.head(q("path")))
+                "stats" -> json(fs.stats(q("path").ifEmpty { "/" }))
+                "get" -> fs.read(q("path")).let { b ->
+                    fsResponse(200, "application/octet-stream", b.bytes, b.title?.let { mapOf("x-title" to it) })
+                }
+                "thumbnail" -> fsResponse(200, "image/png", fs.thumbnail(q("path")))
+                "mkdir" -> { fs.mkdir(q("path"), q("name")); json(JSONObject()) }
+                "rm" -> { fs.rm(q("path")); json(JSONObject()) }
+                "mv" -> { fs.mv(q("src"), q("dst")); json(JSONObject()) }
+                "cp" -> { fs.cp(q("src"), q("dst")); json(JSONObject()) }
+                "title" -> { fs.setTitle(q("path"), q("title")); json(JSONObject()) }
+                else -> fsError(404, "Not found")
+            }
+        } catch (e: FeatherFs.FsException) {
+            fsError(e.status, e.message ?: "error")
+        } catch (e: Exception) {
+            android.util.Log.e("FeatherFs", "fs error: ${url.path}", e)
+            fsError(500, e.message ?: "error")
+        }
+    }
+
+    private fun fsError(status: Int, message: String) =
+        fsResponse(status, "application/json", JSONObject().put("error", message).toString().toByteArray())
+
+    private fun fsResponse(
+        status: Int,
+        mime: String,
+        body: ByteArray,
+        extra: Map<String, String>? = null
+    ): WebResourceResponse {
+        val headers = mutableMapOf("Cache-Control" to "no-store")
+        extra?.let { headers.putAll(it) }
+        val reason = if (status == 200) "OK" else "Error"
+        return WebResourceResponse(mime, null, status, reason, headers, ByteArrayInputStream(body))
     }
 
     fun evaluateJs(script: String) {
@@ -177,35 +212,88 @@ class MainActivity : AppCompatActivity() {
                 if (window.__featherBridgeReady) return;
                 window.__featherBridgeReady = true;
 
-                // Shim the iOS webkit bridge so the existing JS code works unchanged
+                var pending = {};
+                var seq = 0;
+
+                window.__featherReply = function(id, ok, data) {
+                    var p = pending[id];
+                    if (!p) return;
+                    delete pending[id];
+                    if (ok) p.resolve(data);
+                    else p.reject(data && data.error !== undefined ? data.error : 'Job failed');
+                };
+
+                function touchRecent(path) {
+                    try {
+                        if (typeof path !== 'string' || path.charAt(0) !== '/' || path.slice(-8) !== '.feather') return;
+                        var key = 'home-recents';
+                        var list = JSON.parse(localStorage.getItem(key) || '[]');
+                        if (!Array.isArray(list)) list = [];
+                        if (list[0] === path) return;
+                        list = [path].concat(list.filter(function(p) { return p !== path; })).slice(0, 100);
+                        localStorage.setItem(key, JSON.stringify(list));
+                    } catch (e) {}
+                }
+
+                // iOS replies to every message; IPC.post() returns that reply, so the shim must too.
                 window.webkit = {
                     messageHandlers: {
                         FeatherIPC: {
                             postMessage: function(msg) {
-                                try {
-                                    var str = typeof msg === 'string' ? msg : JSON.stringify(msg);
-                                    window.FeatherIPCAndroid.postMessage(str);
-                                    return Promise.resolve();
-                                } catch(e) {
-                                    console.log('[FeatherBridge] post error: ' + e.message);
-                                    return Promise.reject(e);
-                                }
+                                return new Promise(function(resolve, reject) {
+                                    try {
+                                        var obj = typeof msg === 'string' ? JSON.parse(msg) : Object.assign({}, msg);
+                                        var id = 'm' + (++seq);
+                                        obj._id = id;
+                                        pending[id] = { resolve: resolve, reject: reject };
+                                        if (obj.cmd === 'fs.write' || (obj.cmd === 'note' && (obj.fun === 'open' || obj.fun === 'close'))) {
+                                            touchRecent(obj.path);
+                                        }
+                                        window.FeatherIPCAndroid.postMessage(JSON.stringify(obj));
+                                    } catch (e) {
+                                        console.log('[FeatherBridge] post error: ' + e.message);
+                                        reject(e);
+                                    }
+                                });
                             }
                         }
                     }
                 };
 
-                // Also set the Android interface so environment check passes
                 if (!window.FeatherIPC) {
                     window.FeatherIPC = window.webkit.messageHandlers.FeatherIPC;
                 }
 
-                // Stub for onAppMessageReceive if not set
                 if (!window.onAppMessageReceive) {
                     window.onAppMessageReceive = function(id, success, data) {
                         console.log('[FeatherBridge] receive: ' + id);
                     };
                 }
+
+                // shouldInterceptRequest cannot read POST bodies, so FormData mutations to /fs/*
+                // are re-sent as GET requests with the fields in the query string.
+                var xOpen = XMLHttpRequest.prototype.open;
+                var xSend = XMLHttpRequest.prototype.send;
+                var MUTATIONS = /^\/fs\/(mkdir|rm|mv|cp|title)${'$'}/;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__featherUrl = url;
+                    return xOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function(body) {
+                    if (this.__featherUrl && typeof FormData !== 'undefined' && body instanceof FormData) {
+                        var u;
+                        try { u = new URL(this.__featherUrl, location.href); } catch (e) {}
+                        if (u && MUTATIONS.test(u.pathname)) {
+                            var parts = [];
+                            body.forEach(function(v, k) {
+                                parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+                            });
+                            xOpen.call(this, 'GET', u.pathname + '?' + parts.join('&'), true);
+                            return xSend.call(this, null);
+                        }
+                    }
+                    return xSend.apply(this, arguments);
+                };
 
                 console.log('[FeatherBridge] Android bridge ready');
             })();
