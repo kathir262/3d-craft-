@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
@@ -15,11 +16,15 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class FeatherIPC(private val activity: MainActivity) {
 
     companion object {
         private const val TAG = "FeatherIPC"
+        private val Deferred = Any()
     }
 
     // The page's IPC.post() returns this call's reply (iOS uses WKScriptMessageHandlerWithReply),
@@ -45,13 +50,14 @@ class FeatherIPC(private val activity: MainActivity) {
                 "update.latest" -> { handleUpdateCheck(); JSONObject.NULL }
                 "note" -> { handleNote(json); null }
                 "fs.write" -> handleFsWrite(json)
-                "fs.export", "fs.import" -> throw IllegalStateException("Import/export is not available on Android yet")
+                "fs.export" -> handleExport(id, json)
+                "fs.import" -> handleImport(id, json)
                 "open.gallery" -> { handleOpenUrl(JSONObject().put("url", json.optString("origin", "https://gallery.feather.art"))); null }
                 "system_ui" -> { sendCallback("system_ui", true, null); null }
                 "loaded" -> { sendCallback("loaded", true, null); null }
                 else -> { Log.d(TAG, "Unhandled cmd: $cmd"); null }
             }
-            reply(id, true, result ?: JSONObject())
+            if (result !== Deferred) reply(id, true, result ?: JSONObject())
         } catch (e: Exception) {
             Log.e(TAG, "IPC error: ${e.message}", e)
             reply(id, false, JSONObject().put("error", e.message ?: "error"))
@@ -61,6 +67,126 @@ class FeatherIPC(private val activity: MainActivity) {
     private fun reply(id: String?, ok: Boolean, data: Any) {
         if (id == null) return
         activity.evaluateJs("window.__featherReply && window.__featherReply(${JSONObject.quote(id)}, $ok, $data);")
+    }
+
+    private fun pathsOf(arr: org.json.JSONArray?, into: MutableList<String>) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            when (val o = arr.get(i)) {
+                is String -> into.add(o)
+                is JSONObject -> into.add(
+                    o.optString("path").ifEmpty { o.optString("relpath", "/").trimEnd('/') + "/" + o.optString("name") }
+                )
+            }
+        }
+    }
+
+    private fun handleExport(id: String?, json: JSONObject): Any {
+        val files = mutableListOf<String>()
+        val dirs = mutableListOf<String>()
+        val payload = json.optString("payload", "")
+        if (payload.isNotEmpty()) {
+            val p = JSONObject(payload)
+            pathsOf(p.optJSONArray("files"), files)
+            pathsOf(p.optJSONArray("dirs"), dirs)
+        } else {
+            dirs.add(json.optString("path", "/").ifEmpty { "/" })
+        }
+        Thread {
+            try {
+                val entries = activity.fs.exportEntries(files, dirs)
+                if (entries.isEmpty()) throw IllegalStateException("Nothing to export")
+                val single = entries.size == 1 && dirs.isEmpty()
+                val name = if (single) {
+                    val title = activity.fs.head("/" + entries[0].first).getJSONObject("file").optString("title")
+                    title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "Untitled" } + ".feather"
+                } else {
+                    "Feather Export.zip"
+                }
+                activity.pickExportTarget(name) { uri ->
+                    if (uri == null) {
+                        reply(id, false, JSONObject().put("error", "Cancelled"))
+                        return@pickExportTarget
+                    }
+                    Thread {
+                        try {
+                            activity.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                                if (single) {
+                                    out.write(entries[0].second.readBytes())
+                                } else {
+                                    ZipOutputStream(out).use { zip ->
+                                        entries.forEach { (entryName, file) ->
+                                            zip.putNextEntry(ZipEntry(entryName))
+                                            file.inputStream().use { it.copyTo(zip) }
+                                            zip.closeEntry()
+                                        }
+                                    }
+                                }
+                            }
+                            activity.runOnUiThread { Toast.makeText(activity, "Exported ${entries.size} file(s)", Toast.LENGTH_SHORT).show() }
+                            reply(id, true, JSONObject().put("count", entries.size))
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Export write failed", e)
+                            reply(id, false, JSONObject().put("error", e.message ?: "Export failed"))
+                        }
+                    }.start()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Export failed", e)
+                reply(id, false, JSONObject().put("error", e.message ?: "Export failed"))
+            }
+        }.start()
+        return Deferred
+    }
+
+    private fun displayName(uri: Uri): String =
+        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: uri.lastPathSegment.orEmpty()
+
+    private fun handleImport(id: String?, json: JSONObject): Any {
+        val dir = json.optString("path", "/").ifEmpty { "/" }
+        activity.pickImportSources { uris ->
+            if (uris.isEmpty()) {
+                reply(id, false, JSONObject().put("error", "Cancelled"))
+                return@pickImportSources
+            }
+            Thread {
+                try {
+                    val fs = activity.fs
+                    var count = 0
+                    for (uri in uris) {
+                        val name = displayName(uri)
+                        val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+                        if (name.endsWith(".zip", ignoreCase = true)) {
+                            ZipInputStream(bytes.inputStream()).use { zip ->
+                                while (true) {
+                                    val entry = zip.nextEntry ?: break
+                                    if (entry.isDirectory) continue
+                                    val data = zip.readBytes()
+                                    if (!fs.isFeather(data)) continue
+                                    val parent = entry.name.substringBeforeLast('/', "")
+                                    val target = if (parent.isEmpty()) dir else dir.trimEnd('/') + "/" + parent
+                                    fs.importFile(target, entry.name.substringAfterLast('/'), data)
+                                    count++
+                                }
+                            }
+                        } else if (fs.isFeather(bytes)) {
+                            val fileName = name.ifEmpty { "Imported" }.let { if (it.endsWith(".feather")) it else "$it.feather" }
+                            fs.importFile(dir, fileName, bytes)
+                            count++
+                        }
+                    }
+                    if (count == 0) throw IllegalStateException("No Feather files found")
+                    activity.runOnUiThread { Toast.makeText(activity, "Imported $count file(s)", Toast.LENGTH_SHORT).show() }
+                    reply(id, true, JSONObject().put("count", count))
+                } catch (e: Exception) {
+                    Log.e(TAG, "Import failed", e)
+                    reply(id, false, JSONObject().put("error", e.message ?: "Import failed"))
+                }
+            }.start()
+        }
+        return Deferred
     }
 
     private fun handleLogEvent(json: JSONObject) {

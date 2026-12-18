@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
 import android.webkit.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -21,6 +22,35 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var assetLoader: WebViewAssetLoader
     val fs: FeatherFs by lazy { FeatherFs(File(filesDir, "feather")) }
+
+    private var pendingExport: ((Uri?) -> Unit)? = null
+    private var pendingImport: ((List<Uri>) -> Unit)? = null
+
+    private val exportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            pendingExport?.invoke(uri)
+            pendingExport = null
+        }
+
+    private val importLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            pendingImport?.invoke(uris)
+            pendingImport = null
+        }
+
+    fun pickExportTarget(suggestedName: String, onResult: (Uri?) -> Unit) {
+        runOnUiThread {
+            pendingExport = onResult
+            exportLauncher.launch(suggestedName)
+        }
+    }
+
+    fun pickImportSources(onResult: (List<Uri>) -> Unit) {
+        runOnUiThread {
+            pendingImport = onResult
+            importLauncher.launch(arrayOf("*/*"))
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {

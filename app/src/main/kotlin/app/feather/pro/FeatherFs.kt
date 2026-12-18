@@ -191,6 +191,36 @@ class FeatherFs(rootDir: File) {
         if (!src.copyRecursively(t, overwrite = false)) throw FsException("Copy failed", 500)
     }
 
+    // Zip entry name (relative, no leading slash) -> backing file, for the given files and folders.
+    fun exportEntries(filePaths: List<String>, dirPaths: List<String>): List<Pair<String, File>> {
+        val out = LinkedHashMap<String, File>()
+        fun add(f: File) {
+            if (f.isFile && visible(f)) out[relOf(f).trimStart('/')] = f
+        }
+        filePaths.forEach { add(resolve(it)) }
+        dirPaths.forEach { p ->
+            val d = resolve(p)
+            if (!d.isDirectory) throw FsException("Not found", 404)
+            d.walkTopDown().filter { it.isFile && visible(it) }.forEach(::add)
+        }
+        return out.map { it.key to it.value }
+    }
+
+    fun importFile(dirPath: String, name: String, bytes: ByteArray): String {
+        val dir = resolve(dirPath)
+        if (dir.exists() && !dir.isDirectory) throw FsException("Invalid destination")
+        val safe = name.substringAfterLast('/').substringAfterLast('\\')
+        if (safe.isEmpty() || safe.startsWith(".")) throw FsException("Invalid name")
+        val stem = safe.substringBeforeLast('.', safe)
+        val ext = if (safe.contains('.')) "." + safe.substringAfterLast('.') else ""
+        var candidate = File(dir, safe)
+        var n = 2
+        while (candidate.exists()) candidate = File(dir, "$stem $n$ext").also { n++ }
+        return write(relOf(candidate), bytes)
+    }
+
+    fun isFeather(bytes: ByteArray) = parseHeader(bytes) != null
+
     fun setTitle(path: String, title: String) {
         val f = resolve(path)
         if (!f.isFile) throw FsException("Not found", 404)
