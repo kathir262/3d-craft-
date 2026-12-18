@@ -352,7 +352,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 function interceptAnchor(a) {
                     if (!a || !a.hasAttribute || !a.hasAttribute('download')) return false;
-                    var blob = blobs[a.href];
+                    var href = a.href || '';
+                    if (href.indexOf('data:') === 0) {
+                        // The quick PNG export saves a canvas data URL instead of a blob.
+                        var comma = href.indexOf(',');
+                        var head = href.substring(5, comma);
+                        if (comma === -1 || head.indexOf(';base64') === -1) return false;
+                        window.webkit.messageHandlers.FeatherIPC.postMessage({
+                            cmd: 'download', content: href.substring(comma + 1),
+                            filename: a.getAttribute('download') || 'download',
+                            mimeType: head.split(';')[0], encoded: true
+                        }).catch(function(e) { console.log('[FeatherBridge] download failed: ' + e); });
+                        return true;
+                    }
+                    var blob = blobs[href];
                     if (!blob) return false;
                     sendDownload(blob, a.getAttribute('download') || 'download');
                     return true;
@@ -370,6 +383,24 @@ class MainActivity : AppCompatActivity() {
                     var a = e.target && e.target.closest && e.target.closest('a[download]');
                     if (a && interceptAnchor(a)) e.preventDefault();
                 }, true);
+
+                // Recording at this tablet's native pixel density (about 4.9 MP) only manages ~13 fps and
+                // 3.2 MP only ~15; the H.264 encoder holds ~29 fps up to about 2 MP (roughly 1080p). The
+                // page's recorder calls this around a recording to cap the canvas size, then restore it.
+                var nativeDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+                var REC_MAX_PIXELS = 2000000;
+                window.__featherRecScale = function(on) {
+                    if (!nativeDprDesc || !nativeDprDesc.get) return Promise.resolve();
+                    var native = nativeDprDesc.get.call(window);
+                    var cap = Math.sqrt(REC_MAX_PIXELS / (window.innerWidth * window.innerHeight));
+                    if (on && cap < native) {
+                        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: function() { return cap; } });
+                    } else {
+                        Object.defineProperty(window, 'devicePixelRatio', nativeDprDesc);
+                    }
+                    window.dispatchEvent(new Event('resize'));
+                    return new Promise(function(r) { setTimeout(r, on ? 600 : 0); });
+                };
 
                 console.log('[FeatherBridge] Android bridge ready');
             })();

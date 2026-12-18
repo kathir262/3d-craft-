@@ -53,6 +53,9 @@ class FeatherIPC(private val activity: MainActivity) {
                 "fs.export" -> handleExport(id, json)
                 "fs.import" -> handleImport(id, json)
                 "download" -> handleDownload(json)
+                "app_info" -> handleAppInfo()
+                // No Android counterpart: Apple Pencil haptics, the App Store rating prompt, and ARKit.
+                "feedback", "review.request", "ar" -> JSONObject()
                 "open.gallery" -> { handleOpenUrl(JSONObject().put("url", json.optString("origin", "https://gallery.feather.art"))); null }
                 "system_ui" -> { sendCallback("system_ui", true, null); null }
                 "loaded" -> { sendCallback("loaded", true, null); null }
@@ -235,6 +238,19 @@ class FeatherIPC(private val activity: MainActivity) {
             }
             activity.startActivity(Intent.createChooser(intent, "Share"))
         }
+    }
+
+    private fun handleAppInfo(): Any {
+        val prefs = activity.getSharedPreferences("feather", android.content.Context.MODE_PRIVATE)
+        val uuid = prefs.getString("uuid", null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit().putString("uuid", it).apply()
+        }
+        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: ""
+        return JSONObject()
+            .put("uuid", uuid)
+            .put("osVersion", "Android ${Build.VERSION.RELEASE}")
+            .put("build", version)
+            .put("env", "release")
     }
 
     // Receives files the page builds in memory (MP4, GIF, GLTF, OBJ...) and files them in the
