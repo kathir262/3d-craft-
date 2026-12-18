@@ -325,6 +325,52 @@ class MainActivity : AppCompatActivity() {
                     return xSend.apply(this, arguments);
                 };
 
+                // A WebView ignores <a download href="blob:..."> clicks, which is how the page saves
+                // MP4/GIF/GLTF/OBJ exports. Remember each blob and hand it to native instead.
+                var blobs = {};
+                var makeUrl = URL.createObjectURL.bind(URL);
+                URL.createObjectURL = function(obj) {
+                    var url = makeUrl(obj);
+                    if (obj instanceof Blob) {
+                        blobs[url] = obj;
+                        setTimeout(function() { delete blobs[url]; }, 120000);
+                    }
+                    return url;
+                };
+                function sendDownload(blob, name) {
+                    var r = new FileReader();
+                    r.onload = function() {
+                        var s = String(r.result);
+                        var i = s.indexOf('base64,');
+                        if (i === -1) return;
+                        window.webkit.messageHandlers.FeatherIPC.postMessage({
+                            cmd: 'download', content: s.substring(i + 7), filename: name,
+                            mimeType: blob.type, encoded: true
+                        }).catch(function(e) { console.log('[FeatherBridge] download failed: ' + e); });
+                    };
+                    r.readAsDataURL(blob);
+                }
+                function interceptAnchor(a) {
+                    if (!a || !a.hasAttribute || !a.hasAttribute('download')) return false;
+                    var blob = blobs[a.href];
+                    if (!blob) return false;
+                    sendDownload(blob, a.getAttribute('download') || 'download');
+                    return true;
+                }
+                var anchorClick = HTMLAnchorElement.prototype.click;
+                HTMLAnchorElement.prototype.click = function() {
+                    if (interceptAnchor(this)) return;
+                    return anchorClick.apply(this, arguments);
+                };
+                HTMLAnchorElement.prototype.dispatchEvent = function(e) {
+                    if (e && e.type === 'click' && interceptAnchor(this)) return true;
+                    return EventTarget.prototype.dispatchEvent.call(this, e);
+                };
+                document.addEventListener('click', function(e) {
+                    var a = e.target && e.target.closest && e.target.closest('a[download]');
+                    if (a && interceptAnchor(a)) e.preventDefault();
+                }, true);
+
                 console.log('[FeatherBridge] Android bridge ready');
             })();
         """

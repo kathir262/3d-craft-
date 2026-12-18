@@ -52,6 +52,7 @@ class FeatherIPC(private val activity: MainActivity) {
                 "fs.write" -> handleFsWrite(json)
                 "fs.export" -> handleExport(id, json)
                 "fs.import" -> handleImport(id, json)
+                "download" -> handleDownload(json)
                 "open.gallery" -> { handleOpenUrl(JSONObject().put("url", json.optString("origin", "https://gallery.feather.art"))); null }
                 "system_ui" -> { sendCallback("system_ui", true, null); null }
                 "loaded" -> { sendCallback("loaded", true, null); null }
@@ -234,6 +235,40 @@ class FeatherIPC(private val activity: MainActivity) {
             }
             activity.startActivity(Intent.createChooser(intent, "Share"))
         }
+    }
+
+    // Receives files the page builds in memory (MP4, GIF, GLTF, OBJ...) and files them in the
+    // public media folders so the gallery and file manager can see them.
+    private fun handleDownload(json: JSONObject): Any {
+        val content = json.optString("content", "")
+        if (content.isEmpty()) throw IllegalArgumentException("Nothing to save")
+        val bytes = Base64.decode(content, Base64.DEFAULT)
+        val mime = json.optString("mimeType", "").ifEmpty { "application/octet-stream" }
+        var name = json.optString("filename", "").replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        if (name.isEmpty() || name.startsWith("download.")) {
+            val ext = name.substringAfterLast('.', "").ifEmpty { "bin" }
+            name = "Feather_${System.currentTimeMillis()}.$ext"
+        }
+        val (collection, folder) = when {
+            mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
+            mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES
+            else -> (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")) to Environment.DIRECTORY_DOWNLOADS
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Feather")
+            }
+            val uri = activity.contentResolver.insert(collection, values) ?: throw IllegalStateException("Could not create $name")
+            activity.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(folder), "Feather")
+            dir.mkdirs()
+            File(dir, name).writeBytes(bytes)
+        }
+        activity.runOnUiThread { Toast.makeText(activity, "Saved to $folder/Feather/$name", Toast.LENGTH_LONG).show() }
+        return JSONObject().put("filename", name)
     }
 
     private fun handleSaveImage(json: JSONObject) {
