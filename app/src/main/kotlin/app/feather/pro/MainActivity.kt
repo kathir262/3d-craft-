@@ -452,6 +452,18 @@ class MainActivity : AppCompatActivity() {
                     if (a && interceptAnchor(a)) e.preventDefault();
                 }, true);
 
+                // The editor's sliders (guide opacity on the bottom button, brush size/opacity) track a
+                // finger with pointer events. Android Chrome claims such a touch as a pan and sends
+                // pointercancel after the first move, which the button treats as a tap (it closed the
+                // guide instead of changing its opacity). The effective touch-action stops at the nearest
+                // scroll container, so this leaves scrollable panels alone.
+                (function() {
+                    if (location.pathname.indexOf('/note') !== 0) return;
+                    var s = document.createElement('style');
+                    s.textContent = 'html, body { touch-action: none; }';
+                    (document.head || document.documentElement).appendChild(s);
+                })();
+
                 // Opt-in pen/touch diagnostics: localStorage['feather-input-debug'] = '1' makes every
                 // pointer down/up/cancel (and every 15th move) show up in logcat under FeatherWeb.
                 (function() {
