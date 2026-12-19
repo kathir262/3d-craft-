@@ -15,8 +15,25 @@ android {
         versionName "1.3.4"
     }
 
+    // Release key lives outside the repo: %USERPROFILE%\FeatherKeys\keystore.properties
+    def keyProps = new Properties()
+    def keyFile = new File(System.getProperty('user.home'), 'FeatherKeys/keystore.properties')
+    if (keyFile.exists()) keyFile.withInputStream { keyProps.load(it) }
+
+    signingConfigs {
+        if (keyFile.exists()) {
+            release {
+                storeFile file(keyProps['storeFile'])
+                storePassword keyProps['storePassword']
+                keyAlias keyProps['keyAlias']
+                keyPassword keyProps['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (keyFile.exists()) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
