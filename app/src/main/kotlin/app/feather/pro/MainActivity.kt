@@ -64,6 +64,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Raw Android-level pen/touch diagnostics, debuggable builds only. Shows what the system
+    // delivers (tool type, button state, pressure) before the WebView turns it into pointer events.
+    private val inputDebug by lazy {
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
+    private var rawMoves = 0
+
+    private fun logRaw(src: String, ev: android.view.MotionEvent) {
+        if (!inputDebug) return
+        val action = ev.actionMasked
+        if ((action == android.view.MotionEvent.ACTION_MOVE || action == android.view.MotionEvent.ACTION_HOVER_MOVE) &&
+            ++rawMoves % 15 != 0) return
+        val tools = (0 until ev.pointerCount).joinToString(",") {
+            when (ev.getToolType(it)) {
+                android.view.MotionEvent.TOOL_TYPE_FINGER -> "finger"
+                android.view.MotionEvent.TOOL_TYPE_STYLUS -> "stylus"
+                android.view.MotionEvent.TOOL_TYPE_ERASER -> "eraser"
+                android.view.MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+                else -> "other"
+            }
+        }
+        android.util.Log.d(
+            "FeatherRaw",
+            "$src ${android.view.MotionEvent.actionToString(action)} n=${ev.pointerCount} tool=$tools " +
+                "btn=${ev.buttonState} p=${"%.2f".format(ev.pressure)} size=${"%.2f".format(ev.size)} " +
+                "xy=${ev.x.toInt()},${ev.y.toInt()} flags=${ev.flags}"
+        )
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        logRaw("touch", ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        logRaw("hover", ev)
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
