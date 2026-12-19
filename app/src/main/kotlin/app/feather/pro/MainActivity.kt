@@ -100,13 +100,57 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    // Stylus buttons (S Pen side button, Wacom / XP-Pen / Huion barrel buttons that use Android's
+    // standard flags). Chrome does not expose them on pointer events, so they are read from the raw
+    // MotionEvent and handed to the page, which maps them to its Squeeze / Double-tap actions.
+    private val penHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var penButtons = 0
+    private val penReleaseAll = Runnable { applyPenButtons(0) }
+
+    private fun penButtonBits(ev: android.view.MotionEvent): Int {
+        val state = ev.buttonState
+        var bits = 0
+        if (state and android.view.MotionEvent.BUTTON_STYLUS_PRIMARY != 0) bits = bits or PEN_PRIMARY
+        if (state and (android.view.MotionEvent.BUTTON_STYLUS_SECONDARY or android.view.MotionEvent.BUTTON_SECONDARY) != 0)
+            bits = bits or PEN_SECONDARY
+        return bits
+    }
+
+    private fun trackStylus(ev: android.view.MotionEvent) {
+        val tool = ev.getToolType(0)
+        if (tool != android.view.MotionEvent.TOOL_TYPE_STYLUS && tool != android.view.MotionEvent.TOOL_TYPE_ERASER) return
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_EXIT) {
+            // The pen going from hover to touch sends EXIT then DOWN; only release if nothing follows.
+            penHandler.postDelayed(penReleaseAll, 200)
+            return
+        }
+        penHandler.removeCallbacks(penReleaseAll)
+        applyPenButtons(penButtonBits(ev))
+    }
+
+    private fun applyPenButtons(now: Int) {
+        val changed = now xor penButtons
+        if (changed == 0) return
+        penButtons = now
+        fun send(bit: Int, kind: String) {
+            if (changed and bit == 0) return
+            val down = now and bit != 0
+            if (inputDebug) android.util.Log.d("FeatherRaw", "pen button $kind ${if (down) "down" else "up"}")
+            webView.evaluateJavascript("window.__featherPen && window.__featherPen('$kind', $down)", null)
+        }
+        send(PEN_PRIMARY, "primary")
+        send(PEN_SECONDARY, "secondary")
+    }
+
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         logRaw("touch", ev)
+        trackStylus(ev)
         return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
         logRaw("hover", ev)
+        trackStylus(ev)
         return super.dispatchGenericMotionEvent(ev)
     }
 
@@ -363,6 +407,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PEN_PRIMARY = 1
+        private const val PEN_SECONDARY = 2
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private val ENTRY_PAGES = setOf("note", "home", "index")
         private const val BRIDGE_SCRIPT = """
@@ -522,6 +568,41 @@ class MainActivity : AppCompatActivity() {
                     var s = document.createElement('style');
                     s.textContent = 'html, body { touch-action: none; }';
                     (document.head || document.documentElement).appendChild(s);
+                })();
+
+                // Stylus buttons -> the page's own pencil hooks (the ones the iOS shell calls).
+                // primary = S Pen side button: press+release runs the "Pen button" action; holding it
+                // while the tip touches down swaps the pen/eraser mode like an Apple Pencil squeeze.
+                // A quick double-click, or the secondary button, runs the "Double-click" action.
+                (function() {
+                    var held = false, began = false, pending = null, dbl = false;
+                    function hooks() {
+                        return (window.appPencilSqueeze && window.appPencilTap)
+                            ? { sq: window.appPencilSqueeze, tap: window.appPencilTap } : null;
+                    }
+                    window.addEventListener('pointerdown', function(e) {
+                        if (e.pointerType !== 'pen' || !held || began) return;
+                        var h = hooks();
+                        if (h) { began = true; h.sq('began'); }
+                    }, true);
+                    window.__featherPen = function(kind, down) {
+                        var h = hooks();
+                        if (!h) return;
+                        if (kind === 'secondary') { if (down) h.tap(); return; }
+                        if (kind !== 'primary') return;
+                        if (down) {
+                            held = true;
+                            if (pending) { clearTimeout(pending); pending = null; dbl = true; h.tap(); }
+                            return;
+                        }
+                        held = false;
+                        if (dbl) { dbl = false; return; }
+                        if (began) { began = false; h.sq('ended'); return; }
+                        var fire = function() { pending = null; h.sq('began'); h.sq('ended'); };
+                        // Only delay a single press when a double-click action is set.
+                        if (localStorage.getItem('doubleTapOption') !== 'off') pending = setTimeout(fire, 300);
+                        else fire();
+                    };
                 })();
 
                 // Opt-in pen/touch diagnostics: localStorage['feather-input-debug'] = '1' makes every
