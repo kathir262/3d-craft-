@@ -38,6 +38,18 @@ class MainActivity : AppCompatActivity() {
             pendingImport = null
         }
 
+    // The page imports images and models through <input type="file">, which a WebView only honours
+    // when the host app answers onShowFileChooser.
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            fileChooserCallback?.onReceiveValue(
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            )
+            fileChooserCallback = null
+        }
+
     fun pickExportTarget(suggestedName: String, onResult: (Uri?) -> Unit) {
         runOnUiThread {
             pendingExport = onResult
@@ -137,6 +149,23 @@ class MainActivity : AppCompatActivity() {
             }
 
             webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    view: WebView,
+                    callback: ValueCallback<Array<Uri>>,
+                    params: FileChooserParams
+                ): Boolean {
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = callback
+                    return try {
+                        fileChooserLauncher.launch(params.createIntent())
+                        true
+                    } catch (e: Exception) {
+                        fileChooserCallback = null
+                        callback.onReceiveValue(null)
+                        false
+                    }
+                }
+
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                     consoleMessage?.let {
                         android.util.Log.d("FeatherWeb", "${it.messageLevel()}: ${it.message()} [${it.sourceId()}:${it.lineNumber()}]")
@@ -383,6 +412,24 @@ class MainActivity : AppCompatActivity() {
                     var a = e.target && e.target.closest && e.target.closest('a[download]');
                     if (a && interceptAnchor(a)) e.preventDefault();
                 }, true);
+
+                // Opt-in pen/touch diagnostics: localStorage['feather-input-debug'] = '1' makes every
+                // pointer down/up/cancel (and every 15th move) show up in logcat under FeatherWeb.
+                (function() {
+                    var moves = 0;
+                    function log(e) {
+                        if (localStorage.getItem('feather-input-debug') !== '1') return;
+                        if (e.type === 'pointermove' && (++moves % 15) !== 0) return;
+                        var t = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '?';
+                        console.log('[input] ' + e.type + ' ' + e.pointerType + ' id=' + e.pointerId +
+                            ' btn=' + e.buttons + ' p=' + (e.pressure != null ? e.pressure.toFixed(2) : '-') +
+                            ' tilt=' + e.tiltX + ',' + e.tiltY + ' w=' + Math.round(e.width) + ' tgt=' + t +
+                            ' xy=' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
+                            ' trusted=' + e.isTrusted);
+                    }
+                    ['pointerdown', 'pointerup', 'pointercancel', 'pointermove', 'pointerover', 'pointerleave', 'gotpointercapture', 'lostpointercapture']
+                        .forEach(function(n) { window.addEventListener(n, log, true); });
+                })();
 
                 // Recording at this tablet's native pixel density (about 4.9 MP) only manages ~13 fps and
                 // 3.2 MP only ~15; the H.264 encoder holds ~29 fps up to about 2 MP (roughly 1080p). The
