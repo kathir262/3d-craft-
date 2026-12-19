@@ -64,6 +64,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun brightenButtons(d: androidx.appcompat.app.AlertDialog) {
+        listOf(
+            androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+            androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE
+        ).forEach { d.getButton(it)?.setTextColor(android.graphics.Color.WHITE) }
+    }
+
     // Raw Android-level pen/touch diagnostics, debuggable builds only. Shows what the system
     // delivers (tool type, button state, pressure) before the WebView turns it into pointer events.
     private val inputDebug by lazy {
@@ -203,6 +210,59 @@ class MainActivity : AppCompatActivity() {
                         callback.onReceiveValue(null)
                         false
                     }
+                }
+
+                // The page renames groups, shots and resources with window.prompt(). The stock WebView
+                // dialog ("The page at ... says:", cramped, no focus) is replaced with a normal dialog.
+                override fun onJsPrompt(
+                    view: WebView, url: String?, message: String?, defaultValue: String?, result: JsPromptResult
+                ): Boolean {
+                    val pad = (20 * resources.displayMetrics.density).toInt()
+                    val input = android.widget.EditText(this@MainActivity).apply {
+                        setText(defaultValue ?: "")
+                        setSingleLine()
+                        setSelectAllOnFocus(true)
+                        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    }
+                    val box = android.widget.FrameLayout(this@MainActivity).apply {
+                        setPadding(pad, pad / 2, pad, 0)
+                        addView(input)
+                    }
+                    val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle(message ?: "")
+                        .setView(box)
+                        .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm(input.text.toString()) }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() }
+                        .create()
+                    input.setOnEditorActionListener { _, _, _ ->
+                        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                        true
+                    }
+                    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+                    dialog.show()
+                    brightenButtons(dialog)
+                    input.requestFocus()
+                    return true
+                }
+
+                override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                        .setMessage(message ?: "")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                        .setOnCancelListener { result.cancel() }
+                        .create().also { it.show(); brightenButtons(it) }
+                    return true
+                }
+
+                override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                        .setMessage(message ?: "")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() }
+                        .create().also { it.show(); brightenButtons(it) }
+                    return true
                 }
 
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
