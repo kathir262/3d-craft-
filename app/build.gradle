@@ -39,6 +39,8 @@ android {
         }
         debug {
             debuggable true
+            // same key as release so a debug build updates the installed app in place (keeps notes)
+            if (keyFile.exists()) signingConfig signingConfigs.release
         }
     }
 
